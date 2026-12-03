@@ -2,7 +2,7 @@
 /**
  * Plugin Name: StockPro 360 Connect for WooCommerce
  * Description: Sincroniza catálogo, taxonomías, inventario, clientes y pedidos entre StockPro 360 y WooCommerce mediante HMAC.
- * Version: 0.5.4
+ * Version: 0.5.5
  * Author: StockPro 360
  * Author URI: https://stockpro360.com
  * Requires at least: 6.5
@@ -16,7 +16,7 @@
 
 defined('ABSPATH') || exit;
 
-define('SP360_CONNECT_VERSION', '0.5.4');
+define('SP360_CONNECT_VERSION', '0.5.5');
 define('SP360_CONNECT_FILE', __FILE__);
 define('SP360_CONNECT_OPTION', 'sp360_connect_settings');
 
@@ -1155,19 +1155,100 @@ final class SP360_Connect_Catalog {
 
     private static function sync_image(int $product_id, array $item): void {
         $images = isset($item['images']) && is_array($item['images']) ? $item['images'] : array();
-        $first = $images[0] ?? '';
-        $url = is_array($first) ? ($first['url'] ?? $first['src'] ?? '') : $first;
-        $url = esc_url_raw((string) $url);
-        if ($url === '' || get_post_meta($product_id, '_stockpro360_image_source', true) === $url) {
+        $sources = array();
+        foreach ($images as $image) {
+            $source = is_array($image) ? ($image['url'] ?? $image['src'] ?? '') : $image;
+            $url = is_string($source) ? esc_url_raw($source, array('https', 'http')) : '';
+            if ($url !== '') {
+                $sources[$url] = $url;
+            }
+        }
+        $sources = array_values($sources);
+        if (!$sources) {
             return;
         }
-        require_once ABSPATH . 'wp-admin/includes/media.php';
-        require_once ABSPATH . 'wp-admin/includes/file.php';
-        require_once ABSPATH . 'wp-admin/includes/image.php';
-        $attachment_id = media_sideload_image($url, $product_id, null, 'id');
+        if (count($sources) > 1 || ($item['images_complete'] ?? false) === true) {
+            self::sync_product_gallery($product_id, $sources);
+            return;
+        }
+
+        $url = $sources[0];
+        if (get_post_meta($product_id, '_stockpro360_image_source', true) === $url
+            && wp_attachment_is_image(get_post_thumbnail_id($product_id))) {
+            return;
+        }
+        $attachment_id = self::download_product_image($product_id, $url);
         if (!is_wp_error($attachment_id)) {
             set_post_thumbnail($product_id, (int) $attachment_id);
             update_post_meta($product_id, '_stockpro360_image_source', $url);
+        }
+    }
+
+    private static function download_product_image(int $product_id, string $url) {
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+        return media_sideload_image($url, $product_id, null, 'id');
+    }
+
+    private static function sync_product_gallery(int $product_id, array $sources): void {
+        $product = wc_get_product($product_id);
+        if (!$product) {
+            return;
+        }
+
+        $meta_key = '_stockpro360_product_image_ids';
+        $previous = get_post_meta($product_id, $meta_key, true);
+        $previous = is_array($previous) ? $previous : array();
+        $available = $previous;
+        $gallery = array_map('intval', $product->get_gallery_image_ids());
+        foreach (array_merge(array((int) $product->get_image_id()), $gallery) as $attachment_id) {
+            if (!$attachment_id) {
+                continue;
+            }
+            $source = (string) get_post_meta($attachment_id, '_source_url', true);
+            if (in_array($source, $sources, true)) {
+                $available[$source] = $attachment_id;
+            }
+        }
+
+        $downloaded = $previous;
+        $next = array();
+        foreach ($sources as $source) {
+            $attachment_id = (int) ($available[$source] ?? 0);
+            if (!$attachment_id || !wp_attachment_is_image($attachment_id)) {
+                $attachment = self::download_product_image($product_id, $source);
+                if (is_wp_error($attachment) || !$attachment) {
+                    // Keep the published gallery intact while waiting for a retry.
+                    if ($downloaded !== $previous) {
+                        update_post_meta($product_id, $meta_key, $downloaded);
+                    }
+                    return;
+                }
+                $attachment_id = (int) $attachment;
+                $downloaded[$source] = $attachment_id;
+            }
+            $next[$source] = $attachment_id;
+        }
+
+        $image_ids = array_values($next);
+        $cover_id = $image_ids[0];
+        $manual_images = array_diff($gallery, array_map('intval', $previous), $image_ids);
+        $next_gallery = array_values(array_unique(array_merge(array_slice($image_ids, 1), $manual_images)));
+        $known_ids = array_replace($previous, $next);
+        if ($known_ids !== $previous) {
+            update_post_meta($product_id, $meta_key, $known_ids);
+        }
+        if ((int) $product->get_image_id() !== $cover_id || $gallery !== $next_gallery) {
+            $product->set_image_id($cover_id);
+            $product->set_gallery_image_ids($next_gallery);
+            $product->save();
+        }
+        if ($next !== $known_ids) {
+            update_post_meta($product_id, $meta_key, $next);
+        }
+        if (get_post_meta($product_id, '_stockpro360_image_source', true) !== $sources[0]) {
+            update_post_meta($product_id, '_stockpro360_image_source', $sources[0]);
         }
     }
 }

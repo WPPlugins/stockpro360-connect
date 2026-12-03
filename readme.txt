@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
 WC requires at least: 8.5
-Stable tag: 0.5.4
+Stable tag: 0.5.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,9 @@ extension. Variations require an explicit mapping and are never silently convert
 into simple products.
 
 == Changelog ==
+
+= 0.5.5 =
+* Synchronize the featured photo and product gallery, reusing images already imported from StockPro.
 
 = 0.5.4 =
 * Keeps the tested WordPress version in the readme.
